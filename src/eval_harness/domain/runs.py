@@ -137,3 +137,5 @@ class RunOutcome(_Model):
     report_path: str
     bundle_path: str
     replay_of: str | None = None
+    target_failure_count: int = 0
+    target_failure_summary: tuple[str, ...] = ()

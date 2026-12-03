@@ -48,6 +48,7 @@ from .errors import (
     envelope,
 )
 from .evaluators import build_registry, load_schema_resolver
+from .reporting import format_failure, load_target_failures
 
 __all__ = ["build_parser", "main"]
 
@@ -240,6 +241,13 @@ def _build_adapter(run_config: RunConfig) -> Any:
             raise ConfigError("fake adapter requires 'fake_responses'")
         return FakeTargetAdapter(load_fake_responses(Path(run_config.fake_responses)))
     if run_config.target.adapter == "http":
+        auth_env = run_config.target.auth_header_env
+        if auth_env is not None and not os.environ.get(auth_env):
+            raise ConfigError(
+                f"target auth environment variable {auth_env} is not set or empty; "
+                "export it or add it to .env before running against this target",
+                details={"env_var": auth_env},
+            )
         return HttpTargetAdapter()
     raise ConfigError("unknown adapter", details={"adapter": run_config.target.adapter})
 
@@ -334,6 +342,13 @@ def _cmd_run(args: argparse.Namespace, config: AppConfig) -> int:
             f"expected={outcome.summary.expected} completed={outcome.summary.completed} "
             f"pass_rate={outcome.summary.pass_rate} report={outcome.report_path}\n"
         )
+    if outcome.target_failure_count:
+        sys.stderr.write(
+            f"WARNING: {outcome.target_failure_count}/{outcome.summary.expected} case(s) got no "
+            "usable answer from the target, so scores reflect target failures, not model "
+            f"quality: {'; '.join(outcome.target_failure_summary[:3])}\n"
+            f"         details: eval-harness inspect --run {outcome.run_id} --failures-only\n"
+        )
     return int(outcome.exit_code)
 
 
@@ -360,6 +375,14 @@ def _cmd_inspect(args: argparse.Namespace, config: AppConfig) -> int:
     ]
     if args.failures_only:
         cases = [case for case in cases if case["state"] != "PASS"]
+    target_failures = load_target_failures(bundle)
+    for case in cases:
+        failure = target_failures.get(case["case_id"])
+        case["target_failure"] = (
+            {"state": failure.state, "error": failure.error, "http_status": failure.http_status}
+            if failure
+            else None
+        )
     if args.format == "json":
         sys.stdout.write(
             json.dumps({"summary": summary.model_dump(mode="json"), "cases": cases}, sort_keys=True)
@@ -374,9 +397,11 @@ def _cmd_inspect(args: argparse.Namespace, config: AppConfig) -> int:
                 (finding["code"] for finding in case["findings"] if not finding["passed"]),
                 "",
             )
-            sys.stdout.write(
-                f"  {case['case_id']} {case['primary_profile']} {case['state']} {code}\n"
-            )
+            line = f"  {case['case_id']} {case['primary_profile']} {case['state']} {code}"
+            failure = target_failures.get(case["case_id"])
+            if failure:
+                line += f"  [target: {format_failure(failure)}]"
+            sys.stdout.write(line + "\n")
     return int(ExitCode.SUCCESS)
 
 

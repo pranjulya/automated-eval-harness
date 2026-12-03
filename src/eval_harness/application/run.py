@@ -34,7 +34,7 @@ from ..domain.runs import (
 )
 from ..errors import ConfigError, HarnessError, RunExistsError
 from ..evaluators import Evaluator, case_state, evaluate_case
-from ..reporting import render_report
+from ..reporting import last_target_failures, render_report, summarize_failures
 
 __all__ = ["RunConfig", "RunRequest", "RunService"]
 
@@ -142,7 +142,10 @@ class RunService:
                     "finished_case_ids": tuple(result.case_id for result in results),
                 }
             )
-            writer.write_text("report.md", render_report(finished, summary, results))
+            failures = last_target_failures(attempt_rows)
+            writer.write_text(
+                "report.md", render_report(finished, summary, results, target_failures=failures)
+            )
             writer.write_json("manifest.json", finished.model_dump(mode="json"))
             writer.finalize(store.run_dir(run_id))
         except BaseException:
@@ -155,6 +158,8 @@ class RunService:
             summary=summary,
             report_path=str(store.run_dir(run_id) / "report.md"),
             bundle_path=str(store.run_dir(run_id)),
+            target_failure_count=len(failures),
+            target_failure_summary=summarize_failures(failures),
         )
 
     def _process_all(
