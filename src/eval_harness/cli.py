@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -20,11 +22,13 @@ from pydantic import ValidationError
 from . import __version__
 from .adapters.artifacts.filesystem import FilesystemArtifactStore
 from .adapters.targets import FakeTargetAdapter, HttpTargetAdapter, load_fake_responses
+from .api_auth import HmacJwtVerifier, Role, issue_hs256_token
 from .application.compare import CompareService, load_policy, load_waiver
+from .application.online import InMemorySampleStore, OnlineSampler
 from .application.promote import PromotionService
 from .application.replay import ReplayService
 from .application.run import RunConfig, RunRequest, RunService
-from .config import AppConfig, load_config
+from .config import JWT_SECRET_ENV, AppConfig, Environment, load_config
 from .datasets.models import ValidationConfig
 from .datasets.validation import validate_suite
 from .domain.attestations import GateAttestation, compute_attestation_hash, verify_attestation
@@ -33,6 +37,7 @@ from .domain.cases import Profile
 from .domain.gates import Comparison, GateDecision
 from .domain.runs import CodeIdentity, Summary
 from .domain.waivers import apply_waivers
+from .dotenv import load_dotenv
 from .errors import (
     CliUsageError,
     ConfigError,
@@ -44,8 +49,9 @@ from .errors import (
     envelope,
 )
 from .evaluators import build_registry, load_schema_resolver
+from .reporting import format_failure, load_target_failures
 
-__all__ = ["build_parser", "main"]
+__all__ = ["build_parser", "entrypoint", "main"]
 
 _RESERVED_COMMANDS: dict[str, str] = {}
 
@@ -114,7 +120,107 @@ def build_parser() -> argparse.ArgumentParser:
     promote.add_argument("--approval-file", required=True)
     promote.add_argument("--policy", default="evaluation/configs/gate-policy-v1.json")
 
+    serve = subparsers.add_parser(
+        "serve", help="serve the HTTP API over the same application services as the CLI"
+    )
+    serve.add_argument("--config", required=True, help="run config used by POST /v1/runs")
+    serve.add_argument("--policy", default="evaluation/configs/gate-policy-v1.json")
+    serve.add_argument(
+        "--suites-root",
+        help="directory POST /v1/runs may load suites from (default: EVAL_HARNESS_SUITES_ROOT "
+        "or ./evaluation)",
+    )
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8080)
+
+    token = subparsers.add_parser(
+        "dev-token", help="mint a local HS256 API token (refused in production)"
+    )
+    token.add_argument("--actor", required=True)
+    token.add_argument(
+        "--role",
+        action="append",
+        required=True,
+        choices=[role.value for role in Role],
+        help="repeatable",
+    )
+    token.add_argument("--tenant", default="default")
+    token.add_argument("--ttl-minutes", type=int, default=60)
+
     return parser
+
+
+_MIN_JWT_SECRET_BYTES = 32
+
+
+def _jwt_secret() -> str:
+    secret = os.environ.get(JWT_SECRET_ENV, "")
+    if len(secret.encode("utf-8")) < _MIN_JWT_SECRET_BYTES:
+        raise ConfigError(
+            "API token secret is missing or too short",
+            details={"env": JWT_SECRET_ENV, "min_bytes": _MIN_JWT_SECRET_BYTES},
+        )
+    return secret
+
+
+def build_service_app(
+    config: AppConfig, run_config_path: Path, policy_path: Path, secret: str
+) -> tuple[Any, Any]:
+    """Wire the API to the CLI's own services. Returns ``(app, adapter)``; close the adapter."""
+    from .api import create_app
+
+    run_config = _load_run_config(run_config_path)
+    run_config = run_config.model_copy(update={"artifact_root": str(config.artifact_root)})
+    config.ensure_artifact_root()
+    store = FilesystemArtifactStore(config.artifact_root)
+    adapter = _build_adapter(run_config)
+    run_service = RunService(
+        adapter=adapter,
+        registry=build_registry(_schema_resolver(Path.cwd())),
+        code=_code_identity(),
+        environment=config.environment.value,
+    )
+    app = create_app(
+        store=store,
+        run_service=run_service,
+        compare_service=CompareService(store),
+        promotion_service=PromotionService(store),
+        verifier=HmacJwtVerifier(secret),
+        sampler=OnlineSampler(InMemorySampleStore()),
+        policy=load_policy(policy_path),
+        default_run_config=run_config,
+        suites_root=config.suites_root,
+    )
+    return app, adapter
+
+
+def _cmd_serve(args: argparse.Namespace, config: AppConfig) -> int:
+    import uvicorn
+
+    if args.suites_root:
+        config = config.model_copy(update={"suites_root": Path(args.suites_root)})
+    app, adapter = build_service_app(config, Path(args.config), Path(args.policy), _jwt_secret())
+    try:
+        uvicorn.run(app, host=args.host, port=args.port, log_level=config.log_level.value.lower())
+    finally:
+        _close_adapter(adapter)
+    return int(ExitCode.SUCCESS)
+
+
+def _cmd_dev_token(args: argparse.Namespace, config: AppConfig) -> int:
+    if config.environment is Environment.PRODUCTION:
+        raise ConfigError("dev-token is disabled in production; use the identity provider")
+    if args.ttl_minutes <= 0:
+        raise CliUsageError("--ttl-minutes must be positive")
+    token = issue_hs256_token(
+        _jwt_secret(),
+        actor=args.actor,
+        roles=[Role(role) for role in args.role],
+        tenant=args.tenant,
+        ttl=timedelta(minutes=args.ttl_minutes),
+    )
+    sys.stdout.write(token + "\n")
+    return int(ExitCode.SUCCESS)
 
 
 def _load_run_config(path: Path) -> RunConfig:
@@ -144,6 +250,13 @@ def _build_adapter(run_config: RunConfig) -> Any:
             raise ConfigError("fake adapter requires 'fake_responses'")
         return FakeTargetAdapter(load_fake_responses(Path(run_config.fake_responses)))
     if run_config.target.adapter == "http":
+        auth_env = run_config.target.auth_header_env
+        if auth_env is not None and not os.environ.get(auth_env):
+            raise ConfigError(
+                f"target auth environment variable {auth_env} is not set or empty; "
+                "export it or add it to .env before running against this target",
+                details={"env_var": auth_env},
+            )
         return HttpTargetAdapter()
     raise ConfigError("unknown adapter", details={"adapter": run_config.target.adapter})
 
@@ -238,6 +351,13 @@ def _cmd_run(args: argparse.Namespace, config: AppConfig) -> int:
             f"expected={outcome.summary.expected} completed={outcome.summary.completed} "
             f"pass_rate={outcome.summary.pass_rate} report={outcome.report_path}\n"
         )
+    if outcome.target_failure_count:
+        sys.stderr.write(
+            f"WARNING: {outcome.target_failure_count}/{outcome.summary.expected} case(s) got no "
+            "usable answer from the target, so scores reflect target failures, not model "
+            f"quality: {'; '.join(outcome.target_failure_summary[:3])}\n"
+            f"         details: eval-harness inspect --run {outcome.run_id} --failures-only\n"
+        )
     return int(outcome.exit_code)
 
 
@@ -264,6 +384,14 @@ def _cmd_inspect(args: argparse.Namespace, config: AppConfig) -> int:
     ]
     if args.failures_only:
         cases = [case for case in cases if case["state"] != "PASS"]
+    target_failures = load_target_failures(bundle)
+    for case in cases:
+        failure = target_failures.get(case["case_id"])
+        case["target_failure"] = (
+            {"state": failure.state, "error": failure.error, "http_status": failure.http_status}
+            if failure
+            else None
+        )
     if args.format == "json":
         sys.stdout.write(
             json.dumps({"summary": summary.model_dump(mode="json"), "cases": cases}, sort_keys=True)
@@ -278,9 +406,11 @@ def _cmd_inspect(args: argparse.Namespace, config: AppConfig) -> int:
                 (finding["code"] for finding in case["findings"] if not finding["passed"]),
                 "",
             )
-            sys.stdout.write(
-                f"  {case['case_id']} {case['primary_profile']} {case['state']} {code}\n"
-            )
+            line = f"  {case['case_id']} {case['primary_profile']} {case['state']} {code}"
+            failure = target_failures.get(case["case_id"])
+            if failure:
+                line += f"  [target: {format_failure(failure)}]"
+            sys.stdout.write(line + "\n")
     return int(ExitCode.SUCCESS)
 
 
@@ -414,6 +544,10 @@ def _dispatch(args: argparse.Namespace, config: AppConfig) -> int:
         return _cmd_promote(args, config)
     if command == "verify-attestation":
         return _cmd_verify_attestation(args, config)
+    if command == "serve":
+        return _cmd_serve(args, config)
+    if command == "dev-token":
+        return _cmd_dev_token(args, config)
     if command in _RESERVED_COMMANDS:
         phase = _RESERVED_COMMANDS[command]
         raise PhaseUnavailableError(
@@ -456,5 +590,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(internal.exit_code)
 
 
+def entrypoint(argv: Sequence[str] | None = None) -> int:
+    """Console entry point: load ``./.env`` (never overriding exported variables), then ``main``."""
+
+    try:
+        load_dotenv()
+    except HarnessError as error:
+        _emit(error, ())
+        return int(error.exit_code)
+    return main(argv)
+
+
 if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+    raise SystemExit(entrypoint())

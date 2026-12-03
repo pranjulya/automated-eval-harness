@@ -24,9 +24,9 @@ from .application.run import RunConfig, RunRequest, RunService
 from .domain.cases import Profile
 from .domain.gates import GatePolicy
 from .domain.runs import Summary
-from .errors import HarnessError
+from .errors import DatasetError, HarnessError
 
-__all__ = ["create_app"]
+__all__ = ["create_app", "resolve_suite_path"]
 
 READ_ROLES = (Role.READER, Role.RUNNER, Role.QUALITY_OWNER, Role.SECURITY_ADMIN)
 RUN_ROLES = (Role.RUNNER, Role.QUALITY_OWNER, Role.SECURITY_ADMIN)
@@ -81,6 +81,9 @@ _STATUS_BY_CODE = {
     "UNAUTHENTICATED": 401,
     "FORBIDDEN": 403,
     "SAMPLE_NOT_FOUND": 404,
+    "RUN_NOT_FOUND": 404,
+    "BASELINE_NOT_FOUND": 404,
+    "RUN_EXISTS": 409,
     "SAMPLE_EXPIRED": 409,
     "SAMPLE_NOT_ELIGIBLE": 409,
     "CONSENT_REQUIRED": 400,
@@ -92,6 +95,27 @@ _STATUS_BY_CODE = {
 
 def _status_for(code: str) -> int:
     return _STATUS_BY_CODE.get(code, 500)
+
+
+def resolve_suite_path(raw: str, suites_root: Path) -> Path:
+    """Resolve an API-supplied suite path and require it to live inside ``suites_root``.
+
+    Relative paths resolve against the working directory. Symlinks and ``..`` are resolved first,
+    so neither can escape the root.
+    """
+
+    base = Path.cwd()
+    try:
+        root = (base / suites_root).resolve()
+        candidate = (base / raw).resolve()
+    except (ValueError, OSError) as error:
+        raise DatasetError("suite_path is not a valid path") from error
+    if not candidate.is_relative_to(root):
+        raise DatasetError(
+            "suite_path must be inside the configured suites root",
+            details={"suites_root": str(suites_root)},
+        )
+    return candidate
 
 
 def _summary_for(store: Any, run_id: str) -> Summary:
@@ -111,6 +135,7 @@ def create_app(
     sampler: OnlineSampler,
     policy: GatePolicy,
     default_run_config: RunConfig,
+    suites_root: Path = Path("evaluation"),
 ) -> FastAPI:
     app = FastAPI(title="eval-harness", version="0.1.0")
     bearer = HTTPBearer(auto_error=False)
@@ -160,7 +185,7 @@ def create_app(
             return idempotency[idempotency_key]
         profile = body.profile
         request = RunRequest(
-            suite_path=Path(body.suite_path),
+            suite_path=resolve_suite_path(body.suite_path, suites_root),
             config=default_run_config,
             profile=Profile(profile) if profile else None,
             tag=body.tag,

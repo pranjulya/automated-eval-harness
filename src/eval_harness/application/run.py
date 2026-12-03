@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
@@ -31,11 +32,13 @@ from ..domain.runs import (
     RunOutcome,
     RunStatus,
 )
-from ..errors import HarnessError
+from ..errors import ConfigError, HarnessError, RunExistsError
 from ..evaluators import Evaluator, case_state, evaluate_case
-from ..reporting import render_report
+from ..reporting import last_target_failures, render_report, summarize_failures
 
 __all__ = ["RunConfig", "RunRequest", "RunService"]
+
+_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class RunConfig(BaseModel):
@@ -89,7 +92,14 @@ class RunService:
         suite = load_suite(request.suite_path)
         cases = _select_cases(suite.cases, request)
         run_id = request.run_id or _new_run_id()
+        if not _RUN_ID_PATTERN.match(run_id):
+            raise ConfigError(
+                "run id must be 1-128 characters of letters, digits, '.', '_' or '-'",
+                details={"run_id": run_id},
+            )
         store = FilesystemArtifactStore(Path(request.config.artifact_root))
+        if store.run_dir(run_id).exists():
+            raise RunExistsError("run id already exists", details={"run_id": run_id})
         started = self._now().isoformat()
         manifest = RunManifest(
             run_id=run_id,
@@ -125,13 +135,16 @@ class RunService:
             )
             writer.write_jsonl("outcomes.jsonl", outcome_rows)
             writer.write_json("summary.json", summary.model_dump(mode="json"))
-            writer.write_text("report.md", render_report(manifest, summary, results))
             finished = manifest.model_copy(
                 update={
                     "status": RunStatus.COMPLETED,
                     "finished_at": self._now().isoformat(),
                     "finished_case_ids": tuple(result.case_id for result in results),
                 }
+            )
+            failures = last_target_failures(attempt_rows)
+            writer.write_text(
+                "report.md", render_report(finished, summary, results, target_failures=failures)
             )
             writer.write_json("manifest.json", finished.model_dump(mode="json"))
             writer.finalize(store.run_dir(run_id))
@@ -145,6 +158,8 @@ class RunService:
             summary=summary,
             report_path=str(store.run_dir(run_id) / "report.md"),
             bundle_path=str(store.run_dir(run_id)),
+            target_failure_count=len(failures),
+            target_failure_summary=summarize_failures(failures),
         )
 
     def _process_all(

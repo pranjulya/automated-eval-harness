@@ -9,6 +9,9 @@
 - Object store: `LocalObjectStore` (filesystem-backed, content-addressed). The
   production S3/GCS adapter implements the same immutable-object contract.
 - Artifacts: `EVAL_HARNESS_ARTIFACT_ROOT` (default `./artifacts`).
+- Suites: `POST /v1/runs` only loads suites under `EVAL_HARNESS_SUITES_ROOT` (default
+  `./evaluation`; `serve --suites-root` overrides). Other paths return `400`.
+- `./.env` is loaded by the CLI entry point without overriding exported variables.
 - Online samples: in-memory store for local/CI; production swaps in a durable
   store. Default TTLs: `online-short` 7 days, `quarantine-restricted` 30 days.
 
@@ -43,9 +46,10 @@
 - `GET /health/live` — process liveness.
 - `GET /health/ready` — artifact-store reachability (`artifacts: true|false`).
 
-## Not yet available locally
+## Running locally
 
-- The API is code-complete and tested via `TestClient`, but there is **no
-  `eval-harness serve` command and no `uvicorn` dependency** yet, so a local
-  `curl` smoke test is not possible until that is added (Phase 08 follow-up).
-  See `docs/operations/local-quickstart.md`.
+`eval-harness serve --config evaluation/configs/fake.json` boots the API with
+uvicorn over the same services the CLI uses, with `HmacJwtVerifier` and
+`EVAL_HARNESS_JWT_SECRET`. Mint learning-mode tokens with `eval-harness
+dev-token`. Idempotency records and online samples are in memory and reset on
+restart. See `docs/operations/local-quickstart.md`.

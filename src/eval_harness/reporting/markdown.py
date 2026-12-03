@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 
 from ..domain.findings import Severity
 from ..domain.runs import CaseResult, RunManifest, Summary
+from .target_failures import TargetFailure, format_failure
 
 __all__ = ["escape", "render_report"]
 
@@ -37,7 +39,32 @@ def _profile_diagnostics(results: Sequence[CaseResult]) -> dict[str, dict[str, l
     return diagnostics
 
 
-def render_report(manifest: RunManifest, summary: Summary, results: Sequence[CaseResult]) -> str:
+def _target_failure_section(failures: Mapping[str, TargetFailure]) -> list[str]:
+    lines = ["", "## Target failures", ""]
+    lines.append(
+        f"**{len(failures)} case(s) never got a usable answer from the target.** Their scores and "
+        "finding codes (for example `RETRIEVAL_MISS`) reflect the target failure, not model "
+        "quality. Fix the target or credentials, then re-run."
+    )
+    lines.append("")
+    lines.append("| Failure | Cases | Example cases |")
+    lines.append("|---|---:|---|")
+    grouped: dict[str, list[str]] = {}
+    for case_id in sorted(failures):
+        grouped.setdefault(format_failure(failures[case_id]), []).append(case_id)
+    counts = Counter({key: len(value) for key, value in grouped.items()})
+    for description, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        examples = ", ".join(escape(case_id) for case_id in grouped[description][:3])
+        lines.append(f"| {escape(description)} | {count} | {examples} |")
+    return lines
+
+
+def render_report(
+    manifest: RunManifest,
+    summary: Summary,
+    results: Sequence[CaseResult],
+    target_failures: Mapping[str, TargetFailure] | None = None,
+) -> str:
     lines: list[str] = []
     lines.append(f"# Evaluation run {escape(manifest.run_id)}")
     lines.append("")
@@ -72,6 +99,8 @@ def render_report(manifest: RunManifest, summary: Summary, results: Sequence[Cas
     lines.append(f"| p95 latency (ms) | {_fmt(summary.p95_latency_ms)} |")
     lines.append(f"| Total cost (USD) | {_fmt(summary.total_cost_usd)} |")
     lines.append(f"| Comparable | {summary.comparable} |")
+    if target_failures:
+        lines.extend(_target_failure_section(target_failures))
 
     lines.append("")
     lines.append("## Profiles")

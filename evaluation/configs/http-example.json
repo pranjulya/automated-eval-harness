@@ -1,0 +1,15 @@
+{
+  "target": {
+    "adapter": "http",
+    "model": "my-model",
+    "base_url": "http://127.0.0.1:9000",
+    "path": "/invoke",
+    "auth_header_env": "TARGET_API_KEY",
+    "timeout_ms": 30000,
+    "max_response_bytes": 131072,
+    "idempotent": true
+  },
+  "retry": {"max_attempts": 2, "base_backoff_ms": 200, "max_backoff_ms": 2000},
+  "concurrency": 4,
+  "artifact_root": "artifacts"
+}
