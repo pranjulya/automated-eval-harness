@@ -15,7 +15,7 @@ from ...datasets.hashing import sha256_hex
 from ...domain.baselines import BaselineRecord
 from ...domain.runs import BundleIndex, RunManifest
 from ...domain.waivers import Waiver
-from ...errors import InfrastructureError
+from ...errors import BaselineNotFoundError, InfrastructureError
 from .filesystem import FilesystemArtifactStore, RunWriter
 
 __all__ = ["LocalObjectStore", "ObjectStoreArtifactStore"]
@@ -133,7 +133,7 @@ class ObjectStoreArtifactStore:
     def read_baseline(self, suite_name: str, channel: str) -> BaselineRecord:
         key = f"baselines/{suite_name}/{channel}.json"
         if not self._store.exists(key):
-            raise InfrastructureError(
+            raise BaselineNotFoundError(
                 "baseline channel does not exist",
                 details={"suite": suite_name, "channel": channel},
             )

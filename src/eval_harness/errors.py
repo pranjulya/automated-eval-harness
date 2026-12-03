@@ -12,6 +12,7 @@ from enum import IntEnum
 from typing import Any, Final
 
 __all__ = [
+    "BaselineNotFoundError",
     "CliUsageError",
     "ConfigError",
     "DatasetError",
@@ -23,6 +24,8 @@ __all__ = [
     "JudgeInvalidError",
     "JudgeUnavailableError",
     "PhaseUnavailableError",
+    "RunExistsError",
+    "RunNotFoundError",
     "envelope",
     "redact_text",
 ]
@@ -125,6 +128,27 @@ class InfrastructureError(HarnessError):
 
     code = "INTERNAL_ERROR"
     exit_code = ExitCode.INFRASTRUCTURE
+
+
+class RunNotFoundError(InfrastructureError):
+    """The requested run bundle does not exist (or is incomplete). Caller mistake: exit 4."""
+
+    code = "RUN_NOT_FOUND"
+    exit_code = ExitCode.INVALID
+
+
+class RunExistsError(InfrastructureError):
+    """A run with this id was already published. Caller mistake: exit 4."""
+
+    code = "RUN_EXISTS"
+    exit_code = ExitCode.INVALID
+
+
+class BaselineNotFoundError(InfrastructureError):
+    """The requested baseline channel has no promoted record. Caller mistake: exit 4."""
+
+    code = "BASELINE_NOT_FOUND"
+    exit_code = ExitCode.INVALID
 
 
 class JudgeUnavailableError(HarnessError):

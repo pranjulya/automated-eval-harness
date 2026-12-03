@@ -12,7 +12,13 @@ from ...datasets.hashing import canonical_json, hash_file, sha256_hex
 from ...domain.baselines import BaselineRecord
 from ...domain.runs import RUN_SCHEMA_VERSION, BundleIndex, RunManifest
 from ...domain.waivers import Waiver
-from ...errors import InfrastructureError
+from ...errors import (
+    BaselineNotFoundError,
+    ConfigError,
+    InfrastructureError,
+    RunExistsError,
+    RunNotFoundError,
+)
 
 __all__ = ["FilesystemArtifactStore", "RunWriter"]
 
@@ -66,7 +72,7 @@ class RunWriter:
             canonical_json(index.model_dump(mode="json")).decode("utf-8"),
         )
         if final_dir.exists():
-            raise InfrastructureError("run id already exists", details={"run_id": self._run_id})
+            raise RunExistsError("run id already exists", details={"run_id": self._run_id})
         try:
             os.rename(self._staging, final_dir)
         except OSError as error:
@@ -107,9 +113,18 @@ class FilesystemArtifactStore:
         self.runs = self.root / "runs"
         self.baselines = self.root / "baselines"
         self.waivers = self.root / "waivers"
-        self.runs.mkdir(parents=True, exist_ok=True)
-        self.baselines.mkdir(parents=True, exist_ok=True)
-        self.waivers.mkdir(parents=True, exist_ok=True)
+        try:
+            self.runs.mkdir(parents=True, exist_ok=True)
+            self.baselines.mkdir(parents=True, exist_ok=True)
+            self.waivers.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise ConfigError(
+                "artifact root cannot be created; check EVAL_HARNESS_ARTIFACT_ROOT",
+                details={
+                    "path": str(self.root),
+                    "reason": error.strerror or error.__class__.__name__,
+                },
+            ) from error
 
     def run_dir(self, run_id: str) -> Path:
         return self.runs / run_id
@@ -123,7 +138,7 @@ class FilesystemArtifactStore:
         bundle = self.run_dir(run_id)
         marker = bundle / "COMPLETE"
         if not marker.is_file():
-            raise InfrastructureError(
+            raise RunNotFoundError(
                 "run bundle is incomplete or missing", details={"run_id": run_id}
             )
         index = BundleIndex.model_validate_json(marker.read_text(encoding="utf-8"))
@@ -149,7 +164,7 @@ class FilesystemArtifactStore:
     def read_manifest(self, run_id: str) -> RunManifest:
         bundle = self.run_dir(run_id)
         if not (bundle / "COMPLETE").is_file():
-            raise InfrastructureError(
+            raise RunNotFoundError(
                 "run bundle is incomplete or missing", details={"run_id": run_id}
             )
         return RunManifest.model_validate_json(
@@ -170,7 +185,7 @@ class FilesystemArtifactStore:
     def read_baseline(self, suite_name: str, channel: str) -> BaselineRecord:
         path = self.baseline_path(suite_name, channel)
         if not path.is_file():
-            raise InfrastructureError(
+            raise BaselineNotFoundError(
                 "baseline channel does not exist",
                 details={"suite": suite_name, "channel": channel},
             )
