@@ -135,7 +135,6 @@ class RunService:
             )
             writer.write_jsonl("outcomes.jsonl", outcome_rows)
             writer.write_json("summary.json", summary.model_dump(mode="json"))
-            writer.write_text("report.md", render_report(manifest, summary, results))
             finished = manifest.model_copy(
                 update={
                     "status": RunStatus.COMPLETED,
@@ -143,6 +142,7 @@ class RunService:
                     "finished_case_ids": tuple(result.case_id for result in results),
                 }
             )
+            writer.write_text("report.md", render_report(finished, summary, results))
             writer.write_json("manifest.json", finished.model_dump(mode="json"))
             writer.finalize(store.run_dir(run_id))
         except BaseException:

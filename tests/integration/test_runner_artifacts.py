@@ -143,3 +143,13 @@ def test_unusable_outcome_is_case_error(run_factory) -> None:
     outcome = service.run(RunRequest(suite_path=GOLDEN_V1, config=config, case_ids=("text-001",)))
     assert outcome.summary.state_counts["ERROR"] == 1
     assert outcome.summary.pass_rate == 0.0
+
+
+def test_report_shows_the_final_run_status(run_factory) -> None:
+    service, config = run_factory()
+    outcome = service.run(RunRequest(suite_path=GOLDEN_V1, config=config, run_id="status-1"))
+    report = (Path(outcome.bundle_path) / "report.md").read_text(encoding="utf-8")
+    manifest = json.loads((Path(outcome.bundle_path) / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["status"] == "completed"
+    assert "| Status | completed |" in report
+    assert "| Status | running |" not in report
