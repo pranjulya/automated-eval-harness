@@ -35,6 +35,7 @@ _KEYS: Final[dict[str, str]] = {
     "LOG_LEVEL": f"{ENV_PREFIX}LOG_LEVEL",
     "ARTIFACT_ROOT": f"{ENV_PREFIX}ARTIFACT_ROOT",
     "SECRET_REFS": f"{ENV_PREFIX}SECRET_REFS",
+    "SUITES_ROOT": f"{ENV_PREFIX}SUITES_ROOT",
     # Read only by `serve`/`dev-token`; never stored on AppConfig (see service runbook).
     "JWT_SECRET": f"{ENV_PREFIX}JWT_SECRET",
 }
@@ -79,6 +80,8 @@ class AppConfig(BaseModel):
     artifact_root: Path
     log_level: LogLevel = LogLevel.INFO
     secret_refs: tuple[SecretRef, ...] = ()
+    # Directory the HTTP API may load suites from (relative paths resolve against the CWD).
+    suites_root: Path = Path("evaluation")
 
     def secret_names(self) -> tuple[str, ...]:
         return tuple(ref.env_var for ref in self.secret_refs)
@@ -156,6 +159,7 @@ def load_config(
     raw_log_level = source.get(_KEYS["LOG_LEVEL"], LogLevel.INFO.value)
     raw_root = source.get(_KEYS["ARTIFACT_ROOT"], "artifacts")
     raw_secrets = source.get(_KEYS["SECRET_REFS"], "")
+    raw_suites_root = source.get(_KEYS["SUITES_ROOT"], "evaluation")
 
     try:
         environment = Environment(raw_environment)
@@ -181,6 +185,9 @@ def load_config(
     if base_dir is not None and not artifact_root.is_absolute():
         artifact_root = base_dir / artifact_root
 
+    if not raw_suites_root.strip():
+        raise ConfigError("suites root must not be empty")
+
     secret_refs = _parse_secret_refs(raw_secrets)
     for ref in secret_refs:
         if not source.get(ref.env_var):
@@ -194,4 +201,5 @@ def load_config(
         artifact_root=artifact_root,
         log_level=log_level,
         secret_refs=secret_refs,
+        suites_root=Path(raw_suites_root),
     )

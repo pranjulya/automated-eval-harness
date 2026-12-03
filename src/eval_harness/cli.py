@@ -124,6 +124,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--config", required=True, help="run config used by POST /v1/runs")
     serve.add_argument("--policy", default="evaluation/configs/gate-policy-v1.json")
+    serve.add_argument(
+        "--suites-root",
+        help="directory POST /v1/runs may load suites from (default: EVAL_HARNESS_SUITES_ROOT "
+        "or ./evaluation)",
+    )
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8080)
 
@@ -183,6 +188,7 @@ def build_service_app(
         sampler=OnlineSampler(InMemorySampleStore()),
         policy=load_policy(policy_path),
         default_run_config=run_config,
+        suites_root=config.suites_root,
     )
     return app, adapter
 
@@ -190,6 +196,8 @@ def build_service_app(
 def _cmd_serve(args: argparse.Namespace, config: AppConfig) -> int:
     import uvicorn
 
+    if args.suites_root:
+        config = config.model_copy(update={"suites_root": Path(args.suites_root)})
     app, adapter = build_service_app(config, Path(args.config), Path(args.policy), _jwt_secret())
     try:
         uvicorn.run(app, host=args.host, port=args.port, log_level=config.log_level.value.lower())

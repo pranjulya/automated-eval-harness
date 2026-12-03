@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 
 from eval_harness.api_auth import Role, issue_hs256_token
 from eval_harness.cli import build_service_app, main
-from eval_harness.config import AppConfig
-from eval_harness.errors import ExitCode
+from eval_harness.config import AppConfig, load_config
+from eval_harness.errors import ConfigError, ExitCode
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SUITE = "evaluation/datasets/golden-v1"
@@ -114,3 +114,52 @@ def test_api_maps_not_found_and_conflict(tmp_path: Path) -> None:
         "/v1/runs", headers=headers, json={"suite_path": SUITE, "run_id": "../../evil"}
     )
     assert traversal.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["/etc", "../..", "evaluation/../src", "/", "", "evaluation/datasets/golden-v1/\x00", "~"],
+)
+def test_api_rejects_suite_paths_outside_the_suites_root(bad: str, tmp_path: Path) -> None:
+    client, headers = _client(tmp_path)
+    response = client.post("/v1/runs", headers=headers, json={"suite_path": bad})
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "DATASET_INVALID"
+    assert not any((tmp_path / "api-artifacts" / "runs").iterdir())
+
+
+def test_api_rejects_symlink_escaping_the_suites_root(tmp_path: Path) -> None:
+    outside = tmp_path / "outside-suite"
+    outside.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(outside, target_is_directory=True)
+    config = AppConfig(artifact_root=tmp_path / "a", suites_root=tmp_path / "allowed")
+    (tmp_path / "allowed").mkdir()
+    (tmp_path / "allowed" / "escape").symlink_to(outside, target_is_directory=True)
+    app, _adapter = build_service_app(config, REPO_ROOT / FAKE, POLICY, SECRET)
+    token = issue_hs256_token(SECRET, actor="ci", roles=[Role.RUNNER])
+    response = TestClient(app).post(
+        "/v1/runs",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"suite_path": str(tmp_path / "allowed" / "escape")},
+    )
+    assert response.status_code == 400
+
+
+def test_api_accepts_in_root_absolute_and_relative_paths(tmp_path: Path) -> None:
+    client, headers = _client(tmp_path)
+    relative = client.post("/v1/runs", headers=headers, json={"suite_path": SUITE, "run_id": "r1"})
+    absolute = client.post(
+        "/v1/runs",
+        headers=headers,
+        json={"suite_path": str(REPO_ROOT / SUITE), "run_id": "r2"},
+    )
+    assert relative.status_code == 202
+    assert absolute.status_code == 202
+
+
+def test_suites_root_is_configurable_via_env(tmp_path: Path) -> None:
+    assert load_config({}).suites_root == Path("evaluation")
+    assert load_config({"EVAL_HARNESS_SUITES_ROOT": "my-suites"}).suites_root == Path("my-suites")
+    with pytest.raises(ConfigError, match="suites root"):
+        load_config({"EVAL_HARNESS_SUITES_ROOT": " "})
