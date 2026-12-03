@@ -97,16 +97,40 @@ curl -s -X POST localhost:8080/v1/comparisons -H "Authorization: Bearer $TOKEN" 
 Swagger UI: <http://127.0.0.1:8080/docs>. A `reader`-only token gets `403` on
 `POST /v1/runs`.
 
+## 8. Evaluate your own endpoint (HTTP target)
+
+```bash
+cp .env.example .env            # loaded automatically; exported variables take precedence
+export TARGET_API_KEY=dev-key
+uv run python scripts/example_http_target.py --port 9000     # terminal 1
+uv run eval-harness run --suite evaluation/datasets/golden-v1 \
+  --config evaluation/configs/http-example.json               # terminal 2
+```
+
+The target contract (request body, accepted response fields, error mapping) is documented in the
+README section "Evaluate your own endpoint". Two guard rails to know about:
+
+- If `auth_header_env` is set but the variable is missing or empty, `run` stops with
+  `CONFIG_INVALID` (exit 4) before calling the target.
+- If calls still fail (target down, wrong key, timeouts), `run` prints a `WARNING:` on stderr,
+  `inspect` shows `[target: ...]` next to each case, and `report.md` gets a "Target failures"
+  section. Try it: stop the target, or set `TARGET_API_KEY=wrong`.
+
 ## Where things go
 - Runs: `./artifacts/runs/<run-id>/` (override with `EVAL_HARNESS_ARTIFACT_ROOT=/path`).
 - Baselines: `./artifacts/baselines/<suite>/<channel>.json`.
+- Configuration: `./.env` is read automatically (see `.env.example`). Exported variables win.
 - Run IDs are immutable: to repeat the walkthrough, delete `./artifacts` or use new `--run-id` values.
 
 ## Container
 ```bash
 docker build -t eval-harness .
 docker run --rm eval-harness --version
+docker run --rm -p 8080:8080 -v eval-data:/data \
+  -e EVAL_HARNESS_JWT_SECRET=replace-with-a-long-random-local-secret eval-harness
 ```
+The default command serves the API on the fake target; the image includes `evaluation/` and keeps
+artifacts on `/data`.
 
 ## Known limitations
 - Semantic judge scoring returns `REVIEW_REQUIRED` by design (Phase 05 is

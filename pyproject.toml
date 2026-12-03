@@ -5,11 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "eval-harness"
 version = "0.1.0"
-description = "Reproducible, provider-neutral GenAI evaluation harness (Project 07)."
+description = "Reproducible, provider-neutral GenAI evaluation harness with regression gates."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
-authors = [{ name = "Project 07" }]
+authors = [{ name = "Pranjulya Bajpai" }]
 dependencies = [
     "pydantic>=2.9,<3",
     "jsonschema>=4.23,<5",
@@ -30,7 +30,7 @@ dev = [
 ]
 
 [project.scripts]
-eval-harness = "eval_harness.cli:main"
+eval-harness = "eval_harness.cli:entrypoint"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/eval_harness"]

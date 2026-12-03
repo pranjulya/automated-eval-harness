@@ -92,9 +92,57 @@ curl -s -X POST localhost:8080/v1/runs -H "Authorization: Bearer $TOKEN" \
   -d '{"suite_path":"evaluation/datasets/golden-v1","run_id":"api-run-1"}'
 ```
 
+`suite_path` must live under `EVAL_HARNESS_SUITES_ROOT` (default `./evaluation`, or `serve --suites-root`);
+anything else is a `400`. Unknown runs and baselines are `404`, a repeated `run_id` is `409`.
 Swagger UI is at `http://127.0.0.1:8080/docs`. Roles are `reader`, `runner`, `quality_owner` and
 `security_admin`, and the server takes the actor from the verified token, never from the request
 body. See [`docs/operations/cli-api-reference.md`](docs/operations/cli-api-reference.md).
+
+## Evaluate your own endpoint
+
+The `http` target adapter calls any service that follows a small contract. Try it with the bundled
+reference target (no model, no API key from a provider), then swap in your own service.
+
+```bash
+cp .env.example .env              # read automatically; exported variables win
+export TARGET_API_KEY=dev-key     # or uncomment TARGET_API_KEY in .env
+
+# terminal 1: reference target that answers all 50 golden cases
+uv run python scripts/example_http_target.py --port 9000
+
+# terminal 2
+uv run eval-harness run --suite evaluation/datasets/golden-v1 \
+  --config evaluation/configs/http-example.json
+```
+
+Copy `evaluation/configs/http-example.json` and set `target.base_url`, `target.path`, `target.model`
+and `target.auth_header_env` (the *name* of the variable that holds your bearer token).
+
+**Contract.** For each case the harness sends `POST {base_url}{path}` (default `/invoke`) with
+`content-type: application/json`, plus `Authorization: Bearer <token>` when `auth_header_env` is set:
+
+```json
+{"case_id": "text-001", "model": "my-model",
+ "input": {"messages": [{"role": "user", "content": "What is the capital of Australia?"}],
+           "attachments": [], "variables": {}}}
+```
+
+Reply `200` with one JSON object. Every field is optional and unknown fields are rejected
+(`NormalizedOutcome`, `status` is set by the harness):
+
+| Field | Shape |
+|---|---|
+| `text` | final answer string |
+| `structured` | JSON value for structured-output cases |
+| `evidence` | `[{"document_id", "evidence_id", "rank", "score"?}]` retrieved passages (RAG) |
+| `citations` | `[{"claim_id", "evidence_ids": [...], "text"?}]` |
+| `tool_calls` | `[{"name", "arguments": {...}, "call_id"?, "succeeded"?}]` |
+| `usage`, `latency_ms` | `{"input_tokens", "output_tokens", "total_tokens", "estimated_cost_usd"}` / integer ms |
+
+`429` is recorded as rate limited, other `4xx`/`5xx` as a target error, a non-JSON or schema-invalid
+body as a malformed response. If the target never gives a usable answer, `run` prints a warning and
+`inspect` / `report.md` show the failure reason, so a dead endpoint is not mistaken for a model
+regression. A configured `auth_header_env` that is unset or empty stops the run before any call.
 
 ## CLI
 
@@ -106,7 +154,20 @@ body. See [`docs/operations/cli-api-reference.md`](docs/operations/cli-api-refer
 | `promote-baseline` | Promote a reviewed run with approval evidence | `0` |
 | `compare` | Gate a candidate against a baseline channel | `0` PASS · `2` BLOCK · `3` REVIEW_REQUIRED · `4` not comparable |
 | `verify-attestation` | Check a gate attestation before deploy | `0` · `2` |
-| `serve` / `dev-token` | Run the HTTP API / mint a local token | `0` |
+| `serve` / `dev-token` | Run the HTTP API / mint a local token | `0` · `4` bad config |
+
+## Docker
+
+```bash
+docker build -t eval-harness:dev .
+docker run --rm eval-harness:dev --version        # any CLI command works
+docker run --rm -p 8080:8080 -v eval-data:/data \
+  -e EVAL_HARNESS_JWT_SECRET=replace-with-a-long-random-local-secret \
+  eval-harness:dev                                # serves the API on the fake target
+```
+
+The image contains `evaluation/` (suites, configs, schemas, fixtures) and writes artifacts to the
+`/data` volume.
 
 ## Key engineering decisions
 
@@ -122,7 +183,7 @@ body. See [`docs/operations/cli-api-reference.md`](docs/operations/cli-api-refer
 ## Quality
 
 ```bash
-uv run pytest tests -q          # 420 passed, 1 skipped · coverage 91% (gate 85%)
+uv run pytest tests -q          # whole suite, coverage gate 85% (see pyproject.toml)
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src/eval_harness    # strict
 ```

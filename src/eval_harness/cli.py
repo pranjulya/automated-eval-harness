@@ -37,6 +37,7 @@ from .domain.cases import Profile
 from .domain.gates import Comparison, GateDecision
 from .domain.runs import CodeIdentity, Summary
 from .domain.waivers import apply_waivers
+from .dotenv import load_dotenv
 from .errors import (
     CliUsageError,
     ConfigError,
@@ -50,7 +51,7 @@ from .errors import (
 from .evaluators import build_registry, load_schema_resolver
 from .reporting import format_failure, load_target_failures
 
-__all__ = ["build_parser", "main"]
+__all__ = ["build_parser", "entrypoint", "main"]
 
 _RESERVED_COMMANDS: dict[str, str] = {}
 
@@ -589,5 +590,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(internal.exit_code)
 
 
+def entrypoint(argv: Sequence[str] | None = None) -> int:
+    """Console entry point: load ``./.env`` (never overriding exported variables), then ``main``."""
+
+    try:
+        load_dotenv()
+    except HarnessError as error:
+        _emit(error, ())
+        return int(error.exit_code)
+    return main(argv)
+
+
 if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+    raise SystemExit(entrypoint())

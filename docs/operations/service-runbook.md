@@ -9,6 +9,9 @@
 - Object store: `LocalObjectStore` (filesystem-backed, content-addressed). The
   production S3/GCS adapter implements the same immutable-object contract.
 - Artifacts: `EVAL_HARNESS_ARTIFACT_ROOT` (default `./artifacts`).
+- Suites: `POST /v1/runs` only loads suites under `EVAL_HARNESS_SUITES_ROOT` (default
+  `./evaluation`; `serve --suites-root` overrides). Other paths return `400`.
+- `./.env` is loaded by the CLI entry point without overriding exported variables.
 - Online samples: in-memory store for local/CI; production swaps in a durable
   store. Default TTLs: `online-short` 7 days, `quarantine-restricted` 30 days.
 
